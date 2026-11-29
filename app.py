@@ -54,6 +54,67 @@ ACADEMIC_LEVELS = ["High School", "Undergraduate", "Graduate"]
 PURPOSES = ["Entertainment", "Education", "Networking", "News"]
 STRESS_LEVELS = ["Low", "Medium", "High", "Very High"]
 DEFAULT_MEAN_SCORE = 6.23
+LOW_DATA_THRESHOLD = 30
+
+DEFAULT_INPUTS: dict[str, object] = {
+    "age": 21,
+    "gender": "Male",
+    "country": "India",
+    "academic_level": "Undergraduate",
+    "most_used_platform": "Instagram",
+    "purpose_of_use": "Entertainment",
+    "avg_daily_usage_hours": 4.5,
+    "daily_unlocks": 80,
+    "study_hours": 3.5,
+    "physical_activity_hours": 1.5,
+    "sleep_hours_per_night": 7.0,
+    "stress_level": "Medium",
+}
+
+PRESETS: dict[str, dict[str, object]] = {
+    "Low Sleep & High Screen": {
+        "age": 20,
+        "gender": "Male",
+        "country": "India",
+        "academic_level": "Undergraduate",
+        "most_used_platform": "TikTok",
+        "purpose_of_use": "Entertainment",
+        "avg_daily_usage_hours": 7.5,
+        "daily_unlocks": 220,
+        "study_hours": 2.0,
+        "physical_activity_hours": 0.6,
+        "sleep_hours_per_night": 4.8,
+        "stress_level": "High",
+    },
+    "High Academic Stress": {
+        "age": 22,
+        "gender": "Female",
+        "country": "USA",
+        "academic_level": "Graduate",
+        "most_used_platform": "Instagram",
+        "purpose_of_use": "Networking",
+        "avg_daily_usage_hours": 5.5,
+        "daily_unlocks": 165,
+        "study_hours": 6.5,
+        "physical_activity_hours": 0.8,
+        "sleep_hours_per_night": 5.4,
+        "stress_level": "Very High",
+    },
+    "Well-Rested & Active": {
+        "age": 21,
+        "gender": "Female",
+        "country": "Canada",
+        "academic_level": "Undergraduate",
+        "most_used_platform": "LinkedIn",
+        "purpose_of_use": "Education",
+        "avg_daily_usage_hours": 2.0,
+        "daily_unlocks": 70,
+        "study_hours": 4.0,
+        "physical_activity_hours": 2.4,
+        "sleep_hours_per_night": 8.2,
+        "stress_level": "Low",
+    },
+}
 
 st.set_page_config(
     page_title="Wellness Signal — Mental Health Predictor",
@@ -72,21 +133,39 @@ def load_model():
 
 
 @st.cache_data(show_spinner=False)
-def load_dataset_context() -> tuple[list[str], float, list[float]]:
-    """Read unique countries, dataset mean score, and sorted reference scores."""
+def load_dataset_context() -> tuple[list[str], float, list[float], dict[str, int]]:
+    """Read unique countries, dataset mean score, reference scores, and country row counts."""
     if not DATASET_PATH.exists():
         countries = sorted(c for c in TOP_COUNTRIES if c != "Other") + ["Other"]
-        return countries, DEFAULT_MEAN_SCORE, []
+        return countries, DEFAULT_MEAN_SCORE, [], {}
 
     df = pd.read_csv(DATASET_PATH, usecols=["Country", "Mental_Health_Score"])
-    unique_countries = sorted(
-        {str(c).strip() for c in df["Country"].dropna() if str(c).strip() != "Other"}
-    )
+    cleaned_countries = df["Country"].dropna().astype(str).str.strip()
+    country_counts = cleaned_countries.value_counts().to_dict()
+
+    unique_countries = sorted(c for c in country_counts if c != "Other")
     unique_countries.append("Other")
 
     scores = sorted(float(s) for s in df["Mental_Health_Score"].dropna())
     mean_score = round(sum(scores) / len(scores), 2) if scores else DEFAULT_MEAN_SCORE
-    return unique_countries, mean_score, scores
+    return unique_countries, mean_score, scores, country_counts
+
+
+def init_session_state(countries: list[str]) -> None:
+    """Populate session state defaults once so presets and reset work seamlessly."""
+    fallback_country = "India" if "India" in countries else countries[0]
+    for key, val in DEFAULT_INPUTS.items():
+        if key not in st.session_state:
+            st.session_state[key] = fallback_country if key == "country" else val
+
+
+def apply_input_state(values: dict[str, object], countries: list[str]) -> None:
+    """Apply a preset or default dictionary to widget session state."""
+    for key, val in values.items():
+        if key == "country" and val not in countries:
+            st.session_state[key] = countries[0]
+        else:
+            st.session_state[key] = val
 
 
 def compute_percentile(score: float, reference_scores: list[float]) -> int | None:
@@ -158,7 +237,7 @@ def band_details(score: float) -> tuple[str, str, str, str]:
 def compute_what_if_scenarios(
     model, base_row: dict[str, object], base_score: float
 ) -> list[tuple[str, float, float]]:
-    """Run fast batched what-if scenarios through the trained model."""
+    """Run batched what-if scenarios and sort by largest impact first."""
     scenarios: list[tuple[str, dict[str, object]]] = []
 
     sleep = float(base_row["Sleep_Hours_Per_Night"])
@@ -196,6 +275,8 @@ def compute_what_if_scenarios(
     for (label, _), pred in zip(scenarios, preds):
         new_score = round(max(0.0, min(10.0, float(pred))), 2)
         results.append((label, new_score, round(new_score - base_score, 2)))
+
+    results.sort(key=lambda item: (-abs(item[2]), -item[2]))
     return results
 
 
@@ -231,7 +312,7 @@ def build_gauge_svg(score: float, mean_score: float, accent_color: str) -> str:
 
 
 def inject_custom_css() -> None:
-    """Apply calm charcoal + soft blue styling and tidy Streamlit layout spacing."""
+    """Apply calm charcoal + soft blue styling and mobile-friendly responsive rules."""
     css = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
@@ -265,13 +346,13 @@ footer {
 
 header[data-testid="stHeader"] {
     background: transparent !important;
-    height: 2.25rem;
+    height: 2rem;
 }
 
 .block-container {
     max-width: 1120px;
-    padding-top: 1.5rem;
-    padding-bottom: 2.75rem;
+    padding-top: 1.4rem;
+    padding-bottom: 2.5rem;
 }
 
 /* Header */
@@ -279,8 +360,8 @@ header[data-testid="stHeader"] {
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
-    padding-bottom: 1.35rem;
-    margin-bottom: 1.35rem;
+    padding-bottom: 1.15rem;
+    margin-bottom: 1rem;
     border-bottom: 1px solid var(--border);
 }
 
@@ -306,9 +387,37 @@ header[data-testid="stHeader"] {
 
 .app-subtitle {
     margin: 0;
-    font-size: 0.95rem;
+    font-size: 0.94rem;
     color: var(--text-muted);
-    max-width: 66ch;
+    max-width: 68ch;
+}
+
+.preset-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-bottom: 0.45rem;
+}
+
+/* Preset & Reset buttons */
+div[data-testid="stButton"] button {
+    border-radius: 10px !important;
+    border: 1px solid rgba(190, 206, 224, 0.14) !important;
+    background: rgba(18, 24, 33, 0.85) !important;
+    color: #D5DDE7 !important;
+    font-size: 0.82rem !important;
+    font-weight: 500 !important;
+    padding: 0.45rem 0.75rem !important;
+    min-height: 2.35rem !important;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+div[data-testid="stButton"] button:hover {
+    border-color: rgba(123, 167, 217, 0.55) !important;
+    background: rgba(123, 167, 217, 0.1) !important;
+    color: #F8FAFC !important;
 }
 
 /* Card containers */
@@ -339,6 +448,20 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
     font-size: 0.72rem;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+}
+
+.country-warning {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 0.25rem;
+    padding: 0.38rem 0.7rem;
+    border-radius: 8px;
+    background: rgba(212, 180, 106, 0.11);
+    border: 1px solid rgba(212, 180, 106, 0.3);
+    color: #E3C884;
+    font-size: 0.8rem;
+    line-height: 1.35;
 }
 
 /* Input refinement */
@@ -496,7 +619,7 @@ div[data-testid="stSegmentedControl"] {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 0.65rem;
     padding: 0.62rem 0.1rem;
     border-top: 1px solid rgba(190, 206, 224, 0.08);
     font-size: 0.88rem;
@@ -509,12 +632,29 @@ div[data-testid="stSegmentedControl"] {
 
 .whatif-name {
     color: #D5DDE7;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.top-impact-badge {
+    font-size: 0.66rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.12rem 0.42rem;
+    border-radius: 999px;
+    background: rgba(123, 167, 217, 0.14);
+    color: var(--accent);
+    border: 1px solid rgba(123, 167, 217, 0.28);
 }
 
 .whatif-right {
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
+    flex-shrink: 0;
     font-variant-numeric: tabular-nums;
 }
 
@@ -532,9 +672,104 @@ div[data-testid="stSegmentedControl"] {
 
 .app-footer {
     margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
     text-align: center;
-    font-size: 0.79rem;
-    color: #6D798A;
+    font-size: 0.8rem;
+    color: #7E8B9C;
+    line-height: 1.5;
+}
+
+.mobile-score-bar {
+    display: none;
+}
+
+/* Mobile responsiveness */
+@media (max-width: 768px) {
+    .mobile-score-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.65rem 0.9rem;
+        margin: 0.35rem 0 0.75rem;
+        border-radius: 12px;
+        background: rgba(18, 24, 33, 0.92);
+        border: 1px solid rgba(190, 206, 224, 0.14);
+    }
+
+    .mobile-score-left {
+        display: flex;
+        flex-direction: column;
+        gap: 0.1rem;
+    }
+
+    .mobile-score-label {
+        font-size: 0.7rem;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--accent);
+    }
+
+    .mobile-score-hint {
+        font-size: 0.74rem;
+        color: var(--text-muted);
+    }
+
+    .mobile-score-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .mobile-score-num {
+        font-size: 1.25rem;
+        font-weight: 700;
+        color: var(--text);
+    }
+}
+
+@media (max-width: 640px) {
+    .block-container {
+        padding-top: 0.9rem;
+        padding-left: 0.85rem;
+        padding-right: 0.85rem;
+        padding-bottom: 2rem;
+    }
+
+    .app-title {
+        font-size: 1.48rem;
+    }
+
+    .app-subtitle {
+        font-size: 0.88rem;
+    }
+
+    .gauge-wrap {
+        max-width: 225px;
+    }
+
+    .gauge-score {
+        font-size: 2.1rem;
+    }
+
+    .stat-strip {
+        gap: 0.4rem;
+    }
+
+    .stat-cell {
+        padding: 0.48rem 0.35rem;
+    }
+
+    .stat-val {
+        font-size: 0.88rem;
+    }
+
+    .whatif-item {
+        font-size: 0.84rem;
+    }
 }
 </style>
 """
@@ -552,8 +787,8 @@ def render_card_header(title: str, step: str = "") -> None:
 def main() -> None:
     inject_custom_css()
     model = load_model()
-    countries, mean_score, reference_scores = load_dataset_context()
-    default_country_idx = countries.index("India") if "India" in countries else 0
+    countries, mean_score, reference_scores, country_counts = load_dataset_context()
+    init_session_state(countries)
 
     st.markdown(
         '<div class="app-header">'
@@ -566,6 +801,28 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
+    st.markdown('<div class="preset-label">Quick Demo Presets</div>', unsafe_allow_html=True)
+    p_cols = st.columns([1.3, 1.2, 1.2, 0.75], gap="small")
+    for idx, (preset_name, preset_values) in enumerate(PRESETS.items()):
+        with p_cols[idx]:
+            st.button(
+                preset_name,
+                key=f"preset_{idx}",
+                width="stretch",
+                on_click=apply_input_state,
+                args=(preset_values, countries),
+            )
+    with p_cols[3]:
+        st.button(
+            "↺ Reset",
+            key="reset_defaults",
+            width="stretch",
+            on_click=apply_input_state,
+            args=(DEFAULT_INPUTS, countries),
+        )
+
+    mobile_summary = st.empty()
+
     left_col, right_col = st.columns([1.18, 0.92], gap="large")
 
     with left_col:
@@ -573,43 +830,58 @@ def main() -> None:
             render_card_header("Profile", "01 / 03")
             c1, c2, c3 = st.columns([0.85, 1.0, 1.45])
             with c1:
-                age = st.number_input("Age", min_value=10, max_value=100, value=21, step=1)
+                age = st.number_input("Age", min_value=10, max_value=100, step=1, key="age")
             with c2:
-                gender = st.selectbox("Gender", ["Male", "Female"])
+                gender = st.selectbox("Gender", ["Male", "Female"], key="gender")
             with c3:
                 country = st.selectbox(
                     "Country",
                     options=countries,
-                    index=default_country_idx,
+                    key="country",
                     help="110+ countries from the study dataset. Smaller groups map to 'Other' in the model.",
+                )
+
+            selected_count = country_counts.get(country, 0)
+            if country != "Other" and 0 < selected_count < LOW_DATA_THRESHOLD:
+                st.markdown(
+                    f'<div class="country-warning">'
+                    f'⚠ Limited data for this country ({selected_count} rows in dataset — grouped as "Other" in the model).'
+                    f'</div>',
+                    unsafe_allow_html=True,
                 )
 
         with st.container(border=True):
             render_card_header("Academic & Digital Habits", "02 / 03")
             d1, d2 = st.columns(2)
             with d1:
-                academic_level = st.selectbox("Academic level", ACADEMIC_LEVELS, index=1)
+                academic_level = st.selectbox(
+                    "Academic level", ACADEMIC_LEVELS, key="academic_level"
+                )
             with d2:
-                purpose_of_use = st.selectbox("Primary purpose", PURPOSES, index=0)
+                purpose_of_use = st.selectbox(
+                    "Primary purpose", PURPOSES, key="purpose_of_use"
+                )
 
             d3, d4 = st.columns(2)
             with d3:
-                most_used_platform = st.selectbox("Most used platform", PLATFORMS, index=0)
+                most_used_platform = st.selectbox(
+                    "Most used platform", PLATFORMS, key="most_used_platform"
+                )
             with d4:
                 daily_unlocks = st.number_input(
                     "Daily phone unlocks",
                     min_value=0,
                     max_value=500,
-                    value=80,
                     step=5,
+                    key="daily_unlocks",
                 )
 
             avg_daily_usage_hours = st.slider(
                 "Daily social media usage (hrs)",
                 min_value=0.0,
                 max_value=24.0,
-                value=4.5,
                 step=0.1,
+                key="avg_daily_usage_hours",
             )
 
         with st.container(border=True):
@@ -618,21 +890,29 @@ def main() -> None:
                 "Sleep per night (hrs)",
                 min_value=0.0,
                 max_value=24.0,
-                value=7.0,
                 step=0.1,
+                key="sleep_hours_per_night",
             )
 
             l1, l2 = st.columns(2)
             with l1:
-                study_hours = st.slider("Study hours / day", 0.0, 24.0, 3.5, 0.1)
+                study_hours = st.slider(
+                    "Study hours / day", 0.0, 24.0, step=0.1, key="study_hours"
+                )
             with l2:
-                physical_activity_hours = st.slider("Physical activity (hrs)", 0.0, 24.0, 1.5, 0.1)
+                physical_activity_hours = st.slider(
+                    "Physical activity (hrs)",
+                    0.0,
+                    24.0,
+                    step=0.1,
+                    key="physical_activity_hours",
+                )
 
             stress_level = st.segmented_control(
                 "Perceived stress level",
                 options=STRESS_LEVELS,
-                default="Medium",
                 selection_mode="single",
+                key="stress_level",
             )
             if not stress_level:
                 stress_level = "Medium"
@@ -660,6 +940,21 @@ def main() -> None:
     diff_color = "#5EC29B" if diff_vs_avg > 0 else ("#E08A79" if diff_vs_avg < 0 else "#E7EBF0")
     percentile = compute_percentile(clamped_score, reference_scores)
     percentile_str = f"{percentile}th" if percentile is not None else "—"
+
+    mobile_summary.markdown(
+        '<div class="mobile-score-bar">'
+        '<div class="mobile-score-left">'
+        '<span class="mobile-score-label">Live Signal</span>'
+        '<span class="mobile-score-hint">Scroll down for gauge &amp; what-if scenarios</span>'
+        '</div>'
+        '<div class="mobile-score-right">'
+        f'<span class="mobile-score-num">{clamped_score:.2f} / 10</span>'
+        f'<span class="status-pill" style="color:{band_color};background:{badge_bg};'
+        f'border:1px solid {band_color}44;">● {band_label}</span>'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
 
     with right_col:
         with st.container(border=True):
@@ -697,15 +992,15 @@ def main() -> None:
             )
 
         with st.container(border=True):
-            render_card_header("What-If Scenarios")
+            render_card_header("What-If Scenarios", "Sorted by impact")
             st.markdown(
-                '<p class="whatif-sub">Single-habit adjustments simulated by the trained model (tick on gauge = dataset avg).</p>',
+                '<p class="whatif-sub">Single-habit adjustments simulated by the trained model, ranked by largest score change (tick = dataset avg).</p>',
                 unsafe_allow_html=True,
             )
             scenarios = compute_what_if_scenarios(model, feature_row, clamped_score)
             if scenarios:
                 rows_html = []
-                for label, new_score, delta in scenarios:
+                for idx, (label, new_score, delta) in enumerate(scenarios):
                     if delta > 0:
                         d_color, d_bg = "#5EC29B", "rgba(94, 194, 155, 0.14)"
                     elif delta < 0:
@@ -713,9 +1008,15 @@ def main() -> None:
                     else:
                         d_color, d_bg = "#8E9AAB", "rgba(142, 154, 171, 0.12)"
 
+                    badge_html = (
+                        '<span class="top-impact-badge">Top impact</span>'
+                        if idx == 0 and abs(delta) > 0
+                        else ""
+                    )
+
                     rows_html.append(
                         '<div class="whatif-item">'
-                        f'<span class="whatif-name">{label}</span>'
+                        f'<span class="whatif-name">{label}{badge_html}</span>'
                         '<span class="whatif-right">'
                         f'<span class="whatif-score">{new_score:.2f}</span>'
                         f'<span class="whatif-delta" style="color:{d_color};background:{d_bg};">'
@@ -732,7 +1033,7 @@ def main() -> None:
 
     st.markdown(
         '<div class="app-footer">'
-        'Informational ML prediction only — not a medical or clinical diagnosis.'
+        'Informational ML prediction only — not a medical or clinical diagnosis. Inputs are not stored.'
         '</div>',
         unsafe_allow_html=True,
     )
