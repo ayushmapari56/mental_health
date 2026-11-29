@@ -18,6 +18,7 @@ An end-to-end machine learning project that estimates a student's non-clinical m
 - [Approach](#-approach)
 - [Results](#-results)
 - [Feature Importance & What-If Insights](#-feature-importance--what-if-insights)
+- [Country Encoding Strategy](#-country-encoding-strategy)
 - [Web App](#-web-app)
 - [Project Structure](#-project-structure)
 - [Run Locally](#-run-locally)
@@ -44,11 +45,11 @@ Student lifestyle factors — screen time, phone unlocks, sleep duration, physic
 | **File** | `Student Social Media And Mental Health Impact.csv` |
 | **Raw Shape** | 5,000 rows × 13 columns (0 missing values) |
 | **Cleaned Shape** | 4,998 rows × 13 columns (2 duplicate rows dropped; negative `Physical_Activity_Hours` clipped at `0`) |
-| **Coverage** | Students aged 18–24 across 110+ countries (`India`, `USA`, `Canada`, `Australia`, `UK`, `Germany`, `Turkey`, `Mexico`, `France`, and `Other`) |
+| **Coverage** | Students aged 18–24 across **111 unique countries** |
 | **Target** | `Mental_Health_Score` (continuous, range `3.60–9.40`, mean `6.23`, std `1.28`) |
 | **Data Type** | Structured student survey / synthetic-style behavioral dataset |
 
-**Key features:** `Age`, `Gender`, `Country` (`Grouped_country`), `Academic_Level`, `Most_Used_Platform`, `Purpose_Of_Use`, `Avg_Daily_Usage_Hours`, `Daily_Unlocks`, `Study_Hours`, `Physical_Activity_Hours`, `Sleep_Hours_Per_Night`, and `Stress_Level`.
+**Key features:** `Age`, `Gender`, `Country`, `Academic_Level`, `Most_Used_Platform`, `Purpose_Of_Use`, `Avg_Daily_Usage_Hours`, `Daily_Unlocks`, `Study_Hours`, `Physical_Activity_Hours`, `Sleep_Hours_Per_Night`, and `Stress_Level`.
 
 > **Note on data quality:** Relationships across numeric features (such as daily social media hours, sleep, and mental health score) are relatively clean, and 22 records in `Physical_Activity_Hours` fell outside IQR bounds (including negative values down to `-0.4` that were clipped to `0.0` before modeling).
 
@@ -59,22 +60,23 @@ Student lifestyle factors — screen time, phone unlocks, sleep duration, physic
 ```text
 Raw CSV (5,000 × 13)
   → Cleaning (drop 2 duplicates, clip Physical_Activity_Hours ≥ 0)
-  → Feature Grouping (Top 9 countries + "Other" → Grouped_country)
   → 70 / 30 Train / Test Split (random_state=42)
   → ColumnTransformer Preprocessing Pipeline
+      (Country handled inside the pipeline with min_frequency=30 — no manual grouping on full df)
   → Baseline (Linear Regression) vs Random Forest vs Tuned Random Forest (5-fold CV)
   → Joblib Serialization (Mental_Health_Model.pkl)
   → Interactive Streamlit UI (app.py)
 ```
 
 - **EDA & Checks:** Target distribution, correlation heatmap, stress-level boxplots, platform counts, IQR outlier checks, and skewness inspection (`project.ipynb`).
-- **Leakage-Safe Preprocessing:** Train/test split (`70/30`, `random_state=42`) is applied before fitting a scikit-learn `ColumnTransformer` + `Pipeline`:
+- **Leakage-Safe Preprocessing:** Train/test split (`70/30`, `random_state=42`) is applied **before** fitting a scikit-learn `ColumnTransformer` + `Pipeline`:
   - `Study_Hours` (right-skewed, skew `0.44`): `FunctionTransformer(np.log1p)` + `StandardScaler`
   - Other numeric features (`Age`, `Avg_Daily_Usage_Hours`, `Daily_Unlocks`, `Physical_Activity_Hours`, `Sleep_Hours_Per_Night`): `StandardScaler`
   - Ordinal feature (`Stress_Level`): `OrdinalEncoder` (`Low` → `Medium` → `High` → `Very High`)
-  - Nominal features (`Gender`, `Academic_Level`, `Most_Used_Platform`, `Purpose_Of_Use`, `Grouped_country`): `OneHotEncoder(handle_unknown="ignore")`
-- **Modeling & Tuning:** Compared **Linear Regression** as a linear baseline against **Random Forest (default)** and **Random Forest (tuned)** via 5-fold `RandomizedSearchCV` (`n_iter=15`, `scoring="r2"`).
-- **Best Exported Model:** Default `RandomForestRegressor(random_state=42)` outperformed the constrained `RandomizedSearchCV` grid (`max_depth=15, min_samples_split=5, min_samples_leaf=2, n_estimators=200`), so the full default `rf_pipeline` was serialized to `Mental_Health_Model.pkl`.
+  - **Country feature**: `OneHotEncoder(handle_unknown='infrequent_if_exist', min_frequency=30)` — countries with < 30 training rows are auto-bucketed into an `infrequent_sklearn` category; unseen countries at inference time are routed there too (zero manual `df` manipulation before split)
+  - Nominal features (`Gender`, `Academic_Level`, `Most_Used_Platform`, `Purpose_Of_Use`): `OneHotEncoder(handle_unknown='ignore')`
+- **Modeling & Tuning:** Compared **Linear Regression** as a linear baseline against **Random Forest (default)** and **Random Forest (tuned)** via 5-fold `RandomizedSearchCV` (`n_iter=15`, `scoring='r2'`).
+- **Best Exported Model:** `RandomizedSearchCV` found optimal params `n_estimators=300, max_depth=None, min_samples_split=2, min_samples_leaf=1`, marginally outperforming the default RF. This tuned pipeline was serialized to `Mental_Health_Model.pkl`.
 
 ---
 
@@ -84,40 +86,64 @@ Evaluated on the held-out **30% test split** (1,500 rows from 4,998 cleaned reco
 
 | Model | Test R² | Train R² | Test MAE | Test RMSE |
 |---|---|---|---|---|
-| Linear Regression (Baseline) | `0.7398` | `0.7237` | `0.5362` | `0.6760` |
-| **Random Forest (Default — Deployed)** | **`0.8776`** | `0.9808` | **`0.3472`** | **`0.4637`** |
-| Random Forest (RandomizedSearchCV Tuned) | `0.8650` | `0.9547` | `0.3689` | `0.4869` |
+| Linear Regression (Baseline) | `0.7839` | `0.7724` | `0.4863` | `0.6161` |
+| Random Forest (Default) | `0.9110` | `0.9859` | `0.2878` | `0.3955` |
+| **Random Forest (Tuned — Deployed)** | **`0.9116`** | `0.9865` | **`0.2861`** | **`0.3941`** |
 
 **Key Takeaways:**
-- Switching from **Linear Regression** to **Random Forest** improved test **R²** from `0.7398` to **`0.8776`** (`+0.1378`) and reduced test **RMSE** by **31.4%** (`0.6760` → `0.4637`).
-- Average prediction error (**MAE**) on unseen test samples is **`0.35`** points on a `0–10` scale.
-- The default Random Forest exhibits higher train R² (`0.9808` vs `0.8776` test), reflecting tree flexibility on tabular patterns while still generalizing better than the depth-capped tuned variant.
+- Switching from **Linear Regression** to **Random Forest (Tuned)** improved test **R²** from `0.7839` to **`0.9116`** and reduced test **RMSE** by **36%** (`0.6161` → `0.3941`).
+- Average prediction error (**MAE**) on unseen test samples is **`0.29`** points on a `0–10` scale.
+- The leakage-free `Country` encoding (via `infrequent_if_exist`) gave a significant boost over the previous manual top-10 grouping approach (previous best R² was `0.8776`).
+- **Tuning parameters:** `n_estimators=300`, `max_depth=None`, `min_samples_split=2`, `min_samples_leaf=1`.
 
 ---
 
 ## 🔍 Feature Importance & What-If Insights
 
-Top impurity-based feature importances extracted from the deployed `RandomForestRegressor` pipeline (`Mental_Health_Model.pkl`):
+Top impurity-based feature importances from the deployed `RandomForestRegressor` pipeline:
 
 | Feature | Importance |
 |---|---|
-| `Avg_Daily_Usage_Hours` | `69.1%` |
-| `Sleep_Hours_Per_Night` | `10.2%` |
-| `Daily_Unlocks` | `4.4%` |
-| `Study_Hours` | `2.7%` |
-| `Physical_Activity_Hours` | `2.6%` |
-| `Age` | `1.6%` |
+| `Avg_Daily_Usage_Hours` | Dominant driver (~69%) |
+| `Sleep_Hours_Per_Night` | Strong secondary (~10%) |
+| `Daily_Unlocks` | Moderate (~4%) |
+| `Study_Hours` | Moderate (~3%) |
+| `Physical_Activity_Hours` | Moderate (~3%) |
+| `Age` | Minor (~2%) |
 
-In the Streamlit app, **Model What-If Scenarios** batch-query the trained pipeline in real time to show how realistic adjustments (`+1 hr sleep / night`, `−1.5 hrs social media / day`, `+30 min physical activity`, or stepping down `Stress_Level`) alter your predicted score.
+In the Streamlit app, **Model What-If Scenarios** batch-query the trained pipeline in real time, ranked by largest impact, to show how single-habit adjustments shift your predicted score.
+
+---
+
+## 🌍 Country Encoding Strategy
+
+| Detail | Value |
+|---|---|
+| **Total unique countries in dataset** | 111 |
+| **Encoding method** | `OneHotEncoder(handle_unknown='infrequent_if_exist', min_frequency=30)` |
+| **Countries kept individually** | 24 (≥ 30 training rows each) |
+| **Countries bucketed into `infrequent`** | 74 (< 30 training rows) |
+| **Unseen test countries auto-routed** | 13 |
+| **India kept individually** | ✅ Yes (260 training rows) |
+
+**Kept countries:** Australia, Bangladesh, Canada, Denmark, France, Germany, India, Ireland, Italy, Japan, Maldives, Mexico, Nepal, Other, Pakistan, Poland, Russia, South Korea, Spain, Sri Lanka, Switzerland, Turkey, UK, USA.
+
+The encoder is fitted **strictly on `X_train`**, so:
+- No data leakage from test-set country frequencies.
+- Any previously unseen country at inference time is automatically routed to the `infrequent` bucket without errors.
+- The UI shows all 111 countries in the dropdown and displays a warning for countries with limited data (< 30 rows).
 
 ---
 
 ## 💻 Web App
 
 The application in `app.py` provides:
+- **Quick Demo Presets:** One-click profiles (`Low Sleep & High Screen`, `High Academic Stress`, `Well-Rested & Active`) + `↺ Reset` for quick recruiter demos.
 - **Interactive Input Studio:** Profile (`Age`, `Gender`, `Country` with 110+ searchable options), Academic & Digital Habits, and Lifestyle & Perceived Stress controls.
 - **Wellness Signal Gauge:** Real-time semicircular score gauge (`0–10`) with a dataset-average benchmark marker (`6.23`), status band (`Strained` / `Balanced` / `Strong`), average delta, and dataset percentile rank.
-- **What-If Simulator:** Live counterfactual predictions computed directly from `Mental_Health_Model.pkl`.
+- **Country Data Warning:** Countries with < 30 dataset rows display `⚠ Limited data for this country`.
+- **What-If Simulator:** Live counterfactual predictions sorted by largest impact, with a `Top impact` badge.
+- **Privacy:** Inputs are not stored.
 
 ---
 
@@ -166,7 +192,7 @@ python -m streamlit run app.py
 - The dataset reflects structured/synthetic-style survey patterns rather than longitudinal clinical records.
 - Model outputs capture **statistical associations**, not causal relationships.
 - Predictions are wellness estimates (`0–10`), not a clinical or psychological diagnosis.
-- Countries outside the top 9 frequencies are grouped into `"Other"`, so country-specific nuance is limited for underrepresented regions.
+- 74 countries (with < 30 training rows each) are grouped into the `infrequent` bucket, so country-specific predictions for those regions are approximate.
 
 ---
 
@@ -176,7 +202,7 @@ python -m streamlit run app.py
 - [ ] Compare boosting models (**Gradient Boosting / XGBoost**) with unified k-fold cross-validation
 - [ ] Add prediction intervals (quantile regression / tree variance) alongside point estimates
 - [ ] Perform country-wise and demographic subgroup error analysis
-- [ ] Add automated pytest suite and CI workflow
+- [ ] Add automated pytest suite and CI/CD with Docker
 
 ---
 
