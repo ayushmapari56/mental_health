@@ -63,7 +63,8 @@ Raw CSV (5,000 × 13)
   → 70 / 30 Train / Test Split (random_state=42)
   → ColumnTransformer Preprocessing Pipeline
       (Country handled inside the pipeline with min_frequency=30 — no manual grouping on full df)
-  → Baseline (Linear Regression) vs Random Forest vs Tuned Random Forest (5-fold CV)
+  → 5-Fold Cross-Validation Comparison (Dummy, Linear, Ridge, RF, Gradient Boosting, XGBoost)
+  → Hyperparameter Tuning (RandomizedSearchCV on RF & XGBoost)
   → Joblib Serialization (Mental_Health_Model.pkl)
   → Interactive Streamlit UI (app.py)
 ```
@@ -75,26 +76,31 @@ Raw CSV (5,000 × 13)
   - Ordinal feature (`Stress_Level`): `OrdinalEncoder` (`Low` → `Medium` → `High` → `Very High`)
   - **Country feature**: `OneHotEncoder(handle_unknown='infrequent_if_exist', min_frequency=30)` — countries with < 30 training rows are auto-bucketed into an `infrequent_sklearn` category; unseen countries at inference time are routed there too (zero manual `df` manipulation before split)
   - Nominal features (`Gender`, `Academic_Level`, `Most_Used_Platform`, `Purpose_Of_Use`): `OneHotEncoder(handle_unknown='ignore')`
-- **Modeling & Tuning:** Compared **Linear Regression** as a linear baseline against **Random Forest (default)** and **Random Forest (tuned)** via 5-fold `RandomizedSearchCV` (`n_iter=15`, `scoring='r2'`).
-- **Best Exported Model:** `RandomizedSearchCV` found optimal params `n_estimators=300, max_depth=None, min_samples_split=2, min_samples_leaf=1`, marginally outperforming the default RF. This tuned pipeline was serialized to `Mental_Health_Model.pkl`.
+- **Modeling & Fair 5-Fold CV:** Evaluated **8 models** on the exact same `KFold(n_splits=5, shuffle=True, random_state=42)` splits on `X_train`: Dummy (mean baseline), Linear Regression, Ridge, Random Forest (default & tuned), Gradient Boosting, and **XGBoost** (default & tuned via `RandomizedSearchCV`, `n_iter=20`, `scoring='r2'`).
+- **Best Exported Model:** **XGBoost (Tuned)** achieved the highest 5-fold CV R² (`0.8902`) and Test R² (`0.9173`) with optimal parameters `n_estimators=300, max_depth=8, learning_rate=0.05, subsample=0.7, colsample_bytree=0.7, min_child_weight=1`. This full pipeline was serialized to `Mental_Health_Model.pkl` (~2.2 MB).
 
 ---
 
 ## 📈 Results
 
-Evaluated on the held-out **30% test split** (1,500 rows from 4,998 cleaned records):
+All models evaluated with unified **5-fold Cross-Validation** (`X_train`, 3,498 rows) and tested on the held-out **30% test split** (`X_test`, 1,500 rows):
 
-| Model | Test R² | Train R² | Test MAE | Test RMSE |
-|---|---|---|---|---|
-| Linear Regression (Baseline) | `0.7839` | `0.7724` | `0.4863` | `0.6161` |
-| Random Forest (Default) | `0.9110` | `0.9859` | `0.2878` | `0.3955` |
-| **Random Forest (Tuned — Deployed)** | **`0.9116`** | `0.9865` | **`0.2861`** | **`0.3941`** |
+| Model | CV R² | CV MAE | CV RMSE | Test R² | Test MAE | Test RMSE |
+|---|---|---|---|---|---|---|
+| **XGBoost (Tuned — Deployed)** | **`0.8902`** | **`0.3072`** | **`0.4165`** | **`0.9173`** | **`0.2834`** | **`0.3811`** |
+| Random Forest (Tuned) | `0.8826` | `0.3146` | `0.4306` | `0.9116` | `0.2861` | `0.3941` |
+| Random Forest (Default) | `0.8822` | `0.3157` | `0.4313` | `0.9110` | `0.2878` | `0.3955` |
+| XGBoost (Default) | `0.8753` | `0.3272` | `0.4437` | `0.9054` | `0.3027` | `0.4076` |
+| Gradient Boosting | `0.8167` | `0.4207` | `0.5379` | `0.8405` | `0.4134` | `0.5293` |
+| Linear Regression | `0.7514` | `0.4949` | `0.6263` | `0.7839` | `0.4863` | `0.6161` |
+| Ridge | `0.7513` | `0.4953` | `0.6264` | `0.7839` | `0.4873` | `0.6161` |
+| Dummy (Mean Baseline) | `-0.0009` | `1.0434` | `1.2572` | `-0.0020` | `1.1153` | `1.3266` |
 
 **Key Takeaways:**
-- Switching from **Linear Regression** to **Random Forest (Tuned)** improved test **R²** from `0.7839` to **`0.9116`** and reduced test **RMSE** by **36%** (`0.6161` → `0.3941`).
-- Average prediction error (**MAE**) on unseen test samples is **`0.29`** points on a `0–10` scale.
-- The leakage-free `Country` encoding (via `infrequent_if_exist`) gave a significant boost over the previous manual top-10 grouping approach (previous best R² was `0.8776`).
-- **Tuning parameters:** `n_estimators=300`, `max_depth=None`, `min_samples_split=2`, `min_samples_leaf=1`.
+- **XGBoost (Tuned)** outperformed every baseline, bagging, and boosting candidate across **all** CV and Test metrics (`CV R² = 0.8902`, `Test R² = 0.9173`, `Test RMSE = 0.3811`).
+- Compared to the Linear Regression baseline (`Test RMSE = 0.6161`), **XGBoost (Tuned)** reduced test **RMSE** by **38.1%** (`0.6161` → `0.3811`) and improved **Test R²** from `0.7839` to **`0.9173`**.
+- Average prediction error (**Test MAE**) on unseen samples is **`0.28`** points on a `0–10` scale.
+- Switching from Random Forest (Tuned, ~71.6 MB) to XGBoost (Tuned) also shrank the exported `Mental_Health_Model.pkl` to **~2.2 MB** for faster deployment.
 
 ---
 
@@ -154,7 +160,7 @@ mental_health/
 ├── .streamlit/
 │   └── config.toml                                 # Dark Charcoal + Soft Blue Streamlit theme
 ├── app.py                                          # Streamlit application and SVG gauge UI
-├── Mental_Health_Model.pkl                         # Trained scikit-learn preprocessing + RF pipeline
+├── Mental_Health_Model.pkl                         # Trained scikit-learn preprocessing + XGBoost pipeline
 ├── Student Social Media And Mental Health Impact.csv # Study dataset (5,000 records)
 ├── project.ipynb                                   # EDA, preprocessing, model comparison & export
 ├── requirements.txt                                # Python dependencies
@@ -198,8 +204,8 @@ python -m streamlit run app.py
 
 ## 🔮 Future Work
 
+- [x] Compare boosting models (**Gradient Boosting / XGBoost**) with unified k-fold cross-validation
 - [ ] Add **SHAP** global summary plots and per-prediction feature contribution explanations
-- [ ] Compare boosting models (**Gradient Boosting / XGBoost**) with unified k-fold cross-validation
 - [ ] Add prediction intervals (quantile regression / tree variance) alongside point estimates
 - [ ] Perform country-wise and demographic subgroup error analysis
 - [ ] Add automated pytest suite and CI/CD with Docker
@@ -215,6 +221,6 @@ python -m streamlit run app.py
 ## 🙏 Acknowledgements
 
 - **Dataset:** *Student Social Media And Mental Health Impact* (`Student Social Media And Mental Health Impact.csv`)
-- **Stack:** Python, pandas, scikit-learn, joblib, Streamlit
+- **Stack:** Python, pandas, scikit-learn, XGBoost, joblib, Streamlit
 
 ⭐ If you found this project helpful, consider starring the repository!
